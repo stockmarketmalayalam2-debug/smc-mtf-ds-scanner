@@ -36,7 +36,7 @@ GLOBAL_SYMBOLS = [
     "EURUSD=X", "GBPUSD=X", "USDJPY=X", "USDCHF=X", "AUDUSD=X",
     "NZDUSD=X", "USDCAD=X", "EURGBP=X", "EURJPY=X", "GBPJPY=X",
     "AUDJPY=X", "CADJPY=X", "CHFJPY=X", "EURAUD=X", "EURCHF=X",
-    "GBPCHF=X", "AUDCHF=X", "XAUUSD=X", "^GSPC", "^DJI",
+    "GBPCHF=X", "AUDCHF=X", "GC=F", "^GSPC", "^DJI",
 ]
 
 # NSE F&O / Stocks (Mon-Fri 09:30 - 11:00 IST)
