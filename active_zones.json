@@ -1,3 +1,30 @@
 {
-  "zones": []
+  "zones": [
+    {
+      "id": "USDJPY=X_15m_OB_SHORT_2026-12-30 22:00:00+00:00",
+      "symbol": "USDJPY=X",
+      "timeframe": "15m",
+      "zone_type": "OB",
+      "direction": "SHORT",
+      "low": 162.404999,
+      "high": 162.462997,
+      "eq": 162.433998,
+      "sl": 162.503613,
+      "tp": 161.946609,
+      "rr": "3.0R",
+      "trigger": "BSL+BOS",
+      "checks": "\u2705 Sweep | \u274c Disp+FVG | \u2705 BOS | \u274c Vol | \u2705 Premium",
+      "bias": "1D BULL | 4H BEAR | 1H BEAR",
+      "bar_time": "31 Dec 03:30 IST",
+      "score": 8,
+      "nested_htf": null,
+      "age_bars": 1,
+      "just_created": false,
+      "created_alerted": true,
+      "approached_alerted": false,
+      "mitigated_alerted": false,
+      "status": "active",
+      "created_at": "2026-12-30T22:22:54.424709+00:00"
+    }
+  ]
 }
