@@ -18,12 +18,20 @@ TIMEFRAMES = ["5m", "15m", "1h", "4h"]  # Multi-timeframe scanning
 REQUIRE_HTF_ALIGNMENT = True   # Blocks counter-trend alerts vs HTF
 
 # ---- Accuracy Filters ----
-REQUIRE_PD_FILTER = True       # Demand in Discount (<50%), Supply in Premium (>50%)
-PD_LOOKBACK = 50               # Bars used to calculate swing Premium/Discount midpoint
-REQUIRE_FVG_FOR_DS = True      # Mandatory Fair Value Gap for D/S zones
+REQUIRE_PD_FILTER = True           # Demand in Discount (<50%), Supply in Premium (>50%)
+PD_LOOKBACK = 50                   # Bars used to calculate swing Premium/Discount midpoint
+REQUIRE_FVG_FOR_DS = True          # Mandatory Fair Value Gap for D/S zones
 REQUIRE_FVG_AND_VOL_FOR_OB = True  # Blocks OB alerts missing Disp+FVG or Vol
-MAX_OPPOSING_WICK_RATIO = 0.25 # Displacement candle opposing wick <= 25% of total range
-REQUIRE_FOREX_SESSION = False  # False = Include Asian, London, and NY (all sessions)
+MAX_OPPOSING_WICK_RATIO = 0.25     # Displacement candle opposing wick <= 25% of total range
+REQUIRE_FOREX_SESSION = False      # False = Include Asian, London, and NY (all sessions)
+
+# ---- LTF Confirmation Mapping ----
+CONFIRM_TF_MAP = {
+    "5m": "1m",
+    "15m": "5m",
+    "1h": "15m",
+    "4h": "1h",
+}
 
 # Lookback periods required by yfinance for each native interval
 TF_PERIOD_MAP = {
@@ -192,11 +200,12 @@ def is_htf_aligned(direction: str, htf: dict, timeframe: str) -> bool:
 
 def format_zone_type(zone: dict) -> str:
     kind = str(zone.get("zone_type", "D/S")).upper()
-    return "OB zone" if "OB" in kind else "D/S zone"
+    if "OB" in kind:
+        return "OB zone"
+    return "Demand zone" if zone.get("direction") == "LONG" else "Supply zone"
 
 
 def find_nested_htf_zone(new_zone: dict, active_zones: list[dict]) -> dict | None:
-    """Returns a matching active HTF zone (1h/4h) if this 5m/15m zone overlaps inside it."""
     ltf = new_zone.get("timeframe", "5m")
     if ltf not in ("5m", "15m"):
         return None
@@ -276,14 +285,46 @@ def format_going_to_mitigation_alert(zone: dict, cur_price: float) -> str:
         f"Zone: {fmt_price(sym, z_low)} – {fmt_price(sym, z_high)}\n"
         f"Current Price: {fmt_price(sym, cur_price)}\n"
         f"50% EQ Entry: {fmt_price(sym, eq)}\n"
-        f"Wait for tap & LTF CHoCH confirmation."
+        f"Wait for tap & {CONFIRM_TF_MAP.get(tf, tf)} CHoCH confirmation."
+    )
+
+
+def format_entry_confirmed_alert(
+    zone: dict, confirm_tf: str, swept: bool, entry: float, sl: float, tp: float
+) -> str:
+    sym = zone["symbol"]
+    tf = zone.get("timeframe", "5m")
+    direction = zone["direction"]
+    zone_label = format_zone_type(zone)
+    score = int(zone.get("score", 8))
+
+    if swept:
+        sweep_line = "Liquidity Sweep: ✅ Confirmed (A+ Extra)"
+        header = "🎯🔥 ENTRY CONFIRMED (A+ SWEEP)"
+    else:
+        sweep_line = "Liquidity Sweep: ➖ Not needed (Clean Tap)"
+        header = "🎯🔥 ENTRY CONFIRMED (CLEAN TAP)"
+
+    return (
+        f"{header}\n"
+        f"{sym} {tf} — {direction}\n"
+        f"Zone: {zone_label}\n"
+        f"Confirm TF: {confirm_tf}\n"
+        f"Score: {score}/10\n"
+        f"Zone Tap: ✅ Confirmed\n"
+        f"{sweep_line}\n"
+        f"CHoCH: ✅ Confirmed\n"
+        f"Reversal Candle: ✅ Confirmed\n\n"
+        f"ENTRY: {fmt_price(sym, entry)}\n"
+        f"SL: {fmt_price(sym, sl)}\n"
+        f"TP: {fmt_price(sym, tp)}\n"
+        f"RR: 1:3"
     )
 
 
 def _score_ob(has_fvg: bool, vol_spike: bool) -> int:
     # Base: Sweep (2) + BOS (2) + Premium/Discount (2) = 6
     score = 6 + (2 if has_fvg else 0) + (2 if vol_spike else 0)
-    # Hard cap: cannot hit 8+ without Disp+FVG AND Vol when strict mode is enabled
     if REQUIRE_FVG_AND_VOL_FOR_OB and (not has_fvg or not vol_spike):
         score = min(score, 6)
     return score
@@ -317,7 +358,7 @@ def _build_zone(
         "id": f"{symbol}_{timeframe}_{zone_type}_{direction}_{ts_id}",
         "symbol": symbol,
         "timeframe": timeframe,
-        "zone_type": zone_type,  # "OB" or "D/S"
+        "zone_type": zone_type,
         "direction": direction,
         "low": round(z_low, 6),
         "high": round(z_high, 6),
@@ -336,6 +377,7 @@ def _build_zone(
         "created_alerted": False,
         "approached_alerted": False,
         "mitigated_alerted": False,
+        "entry_alerted": False,
         "status": "active",
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
@@ -405,7 +447,7 @@ def detect_new_zones(symbol: str, timeframe: str, df, htf: dict) -> list[dict]:
     bear_bos = closes[i] < min(lows[i - 5 : i])
     bull_bos = closes[i] > max(highs[i - 5 : i])
 
-    # 1. BEARISH OB (Sweep + BOS + strict FVG/Vol gate)
+    # 1. BEARISH OB
     if swept_high and bear_bos and is_htf_aligned("SHORT", htf, timeframe):
         z_low = float(min(opens[i - 1], closes[i - 1], highs[i]))
         z_high = float(max(highs[i - 1], lows[i - 2]))
@@ -418,7 +460,7 @@ def detect_new_zones(symbol: str, timeframe: str, df, htf: dict) -> list[dict]:
                     symbol, timeframe, "OB", "SHORT", ts_id, z_low, z_high,
                     "BSL+BOS", checks, bias_str, bar_ist, score
                 ))
-    # 2. BEARISH SUPPLY ZONE (Base + Clean Strong Displacement + Mandatory FVG + BOS + Premium)
+    # 2. BEARISH SUPPLY ZONE
     elif (
         is_base_candle
         and is_strong_disp
@@ -440,7 +482,7 @@ def detect_new_zones(symbol: str, timeframe: str, df, htf: dict) -> list[dict]:
                     "SUPPLY BASE+DISP", checks, bias_str, bar_ist, score
                 ))
 
-    # 3. BULLISH OB (Sweep + BOS + strict FVG/Vol gate)
+    # 3. BULLISH OB
     if swept_low and bull_bos and is_htf_aligned("LONG", htf, timeframe):
         z_low = float(min(lows[i - 1], highs[i - 2]))
         z_high = float(max(opens[i - 1], closes[i - 1], lows[i]))
@@ -453,7 +495,7 @@ def detect_new_zones(symbol: str, timeframe: str, df, htf: dict) -> list[dict]:
                     symbol, timeframe, "OB", "LONG", ts_id, z_low, z_high,
                     "SSL+BOS", checks, bias_str, bar_ist, score
                 ))
-    # 4. BULLISH DEMAND ZONE (Base + Clean Strong Displacement + Mandatory FVG + BOS + Discount)
+    # 4. BULLISH DEMAND ZONE
     elif (
         is_base_candle
         and is_strong_disp
@@ -478,8 +520,86 @@ def detect_new_zones(symbol: str, timeframe: str, df, htf: dict) -> list[dict]:
     return zones
 
 
-def check_mitigations(state: dict, market_data: dict) -> tuple[int, int]:
-    approaching_hits = mitigation_hits = 0
+def get_confirm_df(symbol: str, confirm_tf: str, market_data: dict):
+    """Fetches LTF confirmation dataframe (supports on-demand 1m fetch for 5m zones)."""
+    if (symbol, confirm_tf) in market_data:
+        return market_data[(symbol, confirm_tf)]
+    if confirm_tf == "1m":
+        try:
+            df = yf.download(symbol, period="2d", interval="1m", progress=False, auto_adjust=False)
+            if df is not None and not df.empty:
+                if hasattr(df.columns, "levels"):
+                    df.columns = df.columns.get_level_values(0)
+                market_data[(symbol, "1m")] = df
+                return df
+        except Exception as e:
+            print(f"[WARN] 1m confirm fetch failed for {symbol}: {e}")
+    return None
+
+
+def check_entry_confirmation(zone: dict, df) -> tuple[bool, bool, float, float, float]:
+    """
+    Requires: Zone Tap (verified in Stage 2) + LTF CHoCH + Reversal Candle.
+    Liquidity Sweep is OPTIONAL (tagged as bonus A+ conviction when present).
+    Returns (confirmed, swept, entry, sl, tp) with exact 1:3 RR.
+    """
+    if df is None or len(df) < 10:
+        return False, False, 0.0, 0.0, 0.0
+
+    opens = df["Open"].values.astype(float)
+    highs = df["High"].values.astype(float)
+    lows = df["Low"].values.astype(float)
+    closes = df["Close"].values.astype(float)
+
+    i = len(df) - 1
+    z_low, z_high = float(zone["low"]), float(zone["high"])
+    direction = zone["direction"]
+
+    c_open, c_high, c_low, c_close = opens[i], highs[i], lows[i], closes[i]
+    c_range = max(c_high - c_low, 1e-9)
+    c_body = abs(c_close - c_open)
+
+    if direction == "LONG":
+        recent_low = min(lows[i - 3 : i + 1])
+        prior_low = min(lows[i - 8 : i - 3])
+        swept = (recent_low < z_low) or (recent_low < prior_low and c_close > prior_low)
+
+        minor_swing_high = max(highs[i - 6 : i])
+        choch = c_close > minor_swing_high
+
+        lower_wick = min(c_open, c_close) - c_low
+        reversal = (c_close > c_open) and ((c_body / c_range >= 0.45) or (lower_wick / c_range >= 0.40))
+
+        if choch and reversal:
+            entry = c_close
+            sl = min(recent_low, z_low) - (c_range * 0.25)
+            risk = max(entry - sl, entry * 0.0003)
+            tp = entry + (risk * 3.0)
+            return True, swept, entry, sl, tp
+
+    else:  # SHORT
+        recent_high = max(highs[i - 3 : i + 1])
+        prior_high = max(highs[i - 8 : i - 3])
+        swept = (recent_high > z_high) or (recent_high > prior_high and c_close < prior_high)
+
+        minor_swing_low = min(lows[i - 6 : i])
+        choch = c_close < minor_swing_low
+
+        upper_wick = c_high - max(c_open, c_close)
+        reversal = (c_close < c_open) and ((c_body / c_range >= 0.45) or (upper_wick / c_range >= 0.40))
+
+        if choch and reversal:
+            entry = c_close
+            sl = max(recent_high, z_high) + (c_range * 0.25)
+            risk = max(sl - entry, entry * 0.0003)
+            tp = entry - (risk * 3.0)
+            return True, swept, entry, sl, tp
+
+    return False, False, 0.0, 0.0, 0.0
+
+
+def check_mitigations(state: dict, market_data: dict) -> tuple[int, int, int]:
+    approaching_hits = mitigation_hits = entry_hits = 0
     kept_zones = []
 
     for zone in state.get("zones", []):
@@ -503,6 +623,20 @@ def check_mitigations(state: dict, market_data: dict) -> tuple[int, int]:
             kept_zones.append(zone)
             continue
 
+        # --- Stage 3: Tapped zone waiting for LTF Entry Confirmation ---
+        if zone.get("status") == "tapped_waiting_entry" and not zone.get("entry_alerted"):
+            confirm_tf = CONFIRM_TF_MAP.get(tf, tf)
+            confirm_df = get_confirm_df(sym, confirm_tf, market_data)
+            confirmed, swept, entry, sl, tp = check_entry_confirmation(zone, confirm_df)
+            if confirmed:
+                if send_telegram(format_entry_confirmed_alert(zone, confirm_tf, swept, entry, sl, tp)):
+                    zone["entry_alerted"] = True
+                    zone["status"] = "mitigated"
+                    entry_hits += 1
+                continue
+            kept_zones.append(zone)
+            continue
+
         last = df.iloc[-1]
         cur_high, cur_low, cur_close = float(last["High"]), float(last["Low"]), float(last["Close"])
         z_low, z_high = float(zone["low"]), float(zone["high"])
@@ -511,24 +645,29 @@ def check_mitigations(state: dict, market_data: dict) -> tuple[int, int]:
         mitigated = (cur_low <= z_high) and (cur_high >= z_low)
         approaching = (not mitigated) and (cur_low <= z_high + pad) and (cur_high >= z_low - pad)
 
+        # --- Stage 2: Zone Mitigated (retain for Entry Confirmation) ---
         if mitigated and not zone.get("mitigated_alerted"):
             zone_label = format_zone_type(zone)
             touch_price = cur_high if zone["direction"] == "SHORT" else cur_low
+            confirm_tf = CONFIRM_TF_MAP.get(tf, tf)
             msg = (
                 f"🔴 MITIGATED ({score}/10)\n"
                 f"{sym} {tf} — {zone['direction']}\n"
                 f"Mitigated the {tf} {zone_label} "
                 f"({fmt_price(sym, z_low)} – {fmt_price(sym, z_high)}) "
-                f"at {fmt_price(sym, touch_price)} (close {fmt_price(sym, cur_close)})."
+                f"at {fmt_price(sym, touch_price)} (close {fmt_price(sym, cur_close)}).\n"
+                f"Watching {confirm_tf} for CHoCH + Reversal Candle (Sweep optional)."
             )
             if send_telegram(msg):
                 zone["created_alerted"] = True
                 zone["approached_alerted"] = True
                 zone["mitigated_alerted"] = True
-                zone["status"] = "mitigated"
+                zone["status"] = "tapped_waiting_entry"
                 mitigation_hits += 1
+            kept_zones.append(zone)
             continue
 
+        # --- Stage 1: Approaching Alert ---
         if ALERT_MODE == "TWO_STAGE" and approaching and not zone.get("approached_alerted"):
             if send_telegram(format_going_to_mitigation_alert(zone, cur_close)):
                 zone["approached_alerted"] = True
@@ -537,7 +676,7 @@ def check_mitigations(state: dict, market_data: dict) -> tuple[int, int]:
         kept_zones.append(zone)
 
     state["zones"] = kept_zones
-    return approaching_hits, mitigation_hits
+    return approaching_hits, mitigation_hits, entry_hits
 
 
 def main() -> None:
@@ -609,13 +748,14 @@ def main() -> None:
         except Exception as e:
             print(f"[SCAN] {idx}/{len(symbols)} {sym} -> ERR ({e})")
 
-    approaching_hits, mitigation_hits = check_mitigations(state, market_data)
+    approaching_hits, mitigation_hits, entry_hits = check_mitigations(state, market_data)
     save_state(state)
 
     print(
         f"[DONE] scans_ok={scanned_ok} nse_active={nse_active} "
-        f"tracked_8_plus_zones={len(state['zones'])} "
-        f"approaching_hits={approaching_hits} mitigation_hits={mitigation_hits}"
+        f"tracked_zones={len(state['zones'])} "
+        f"approaching_hits={approaching_hits} mitigation_hits={mitigation_hits} "
+        f"entry_hits={entry_hits}"
     )
 
 
