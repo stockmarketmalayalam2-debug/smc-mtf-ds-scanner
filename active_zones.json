@@ -1,3 +1,31 @@
 {
-  "zones": []
+  "zones": [
+    {
+      "id": "^GSPC_4h_D/S_SHORT_2026-12-31 08:00:00-05:00",
+      "symbol": "^GSPC",
+      "timeframe": "4h",
+      "zone_type": "D/S",
+      "direction": "SHORT",
+      "low": 7331.52002,
+      "high": 7348.029785,
+      "eq": 7339.774902,
+      "sl": 7350.093506,
+      "tp": 7315.010254,
+      "rr": "3.0R",
+      "trigger": "SUPPLY BASE+DISP",
+      "checks": "\u2705 Base+CleanDisp | \u2705 FVG | \u2705 BOS | \u274c Vol | \u2705 Premium",
+      "bias": "1D BEAR | 4H BEAR | 1H BEAR",
+      "bar_time": "31 Dec 18:30 IST",
+      "score": 9,
+      "nested_htf": null,
+      "age_bars": 1,
+      "just_created": false,
+      "created_alerted": true,
+      "approached_alerted": false,
+      "mitigated_alerted": false,
+      "entry_alerted": false,
+      "status": "active",
+      "created_at": "2026-12-31T18:02:18.282795+00:00"
+    }
+  ]
 }
