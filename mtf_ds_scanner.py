@@ -21,6 +21,7 @@ REQUIRE_HTF_ALIGNMENT = True   # Blocks counter-trend alerts vs HTF
 REQUIRE_PD_FILTER = True       # Demand in Discount (<50%), Supply in Premium (>50%)
 PD_LOOKBACK = 50               # Bars used to calculate swing Premium/Discount midpoint
 REQUIRE_FVG_FOR_DS = True      # Mandatory Fair Value Gap for D/S zones
+REQUIRE_FVG_AND_VOL_FOR_OB = True  # Blocks OB alerts missing Disp+FVG or Vol
 MAX_OPPOSING_WICK_RATIO = 0.25 # Displacement candle opposing wick <= 25% of total range
 REQUIRE_FOREX_SESSION = False  # False = Include Asian, London, and NY (all sessions)
 
@@ -279,6 +280,15 @@ def format_going_to_mitigation_alert(zone: dict, cur_price: float) -> str:
     )
 
 
+def _score_ob(has_fvg: bool, vol_spike: bool) -> int:
+    # Base: Sweep (2) + BOS (2) + Premium/Discount (2) = 6
+    score = 6 + (2 if has_fvg else 0) + (2 if vol_spike else 0)
+    # Hard cap: cannot hit 8+ without Disp+FVG AND Vol when strict mode is enabled
+    if REQUIRE_FVG_AND_VOL_FOR_OB and (not has_fvg or not vol_spike):
+        score = min(score, 6)
+    return score
+
+
 def _build_zone(
     symbol: str,
     timeframe: str,
@@ -395,13 +405,13 @@ def detect_new_zones(symbol: str, timeframe: str, df, htf: dict) -> list[dict]:
     bear_bos = closes[i] < min(lows[i - 5 : i])
     bull_bos = closes[i] > max(highs[i - 5 : i])
 
-    # 1. BEARISH OB (Sweep + BOS)
+    # 1. BEARISH OB (Sweep + BOS + strict FVG/Vol gate)
     if swept_high and bear_bos and is_htf_aligned("SHORT", htf, timeframe):
         z_low = float(min(opens[i - 1], closes[i - 1], highs[i]))
         z_high = float(max(highs[i - 1], lows[i - 2]))
         in_premium = (not REQUIRE_PD_FILTER) or (z_low >= range_mid)
         if in_premium:
-            score = 8 + (1 if bear_fvg else 0) + (1 if vol_spike else 0)
+            score = _score_ob(bear_fvg, vol_spike)
             if qualifies_score(score):
                 checks = f"✅ Sweep | {'✅' if bear_fvg else '❌'} Disp+FVG | ✅ BOS | {'✅' if vol_spike else '❌'} Vol | ✅ Premium"
                 zones.append(_build_zone(
@@ -430,13 +440,13 @@ def detect_new_zones(symbol: str, timeframe: str, df, htf: dict) -> list[dict]:
                     "SUPPLY BASE+DISP", checks, bias_str, bar_ist, score
                 ))
 
-    # 3. BULLISH OB (Sweep + BOS)
+    # 3. BULLISH OB (Sweep + BOS + strict FVG/Vol gate)
     if swept_low and bull_bos and is_htf_aligned("LONG", htf, timeframe):
         z_low = float(min(lows[i - 1], highs[i - 2]))
         z_high = float(max(opens[i - 1], closes[i - 1], lows[i]))
         in_discount = (not REQUIRE_PD_FILTER) or (z_high <= range_mid)
         if in_discount:
-            score = 8 + (1 if bull_fvg else 0) + (1 if vol_spike else 0)
+            score = _score_ob(bull_fvg, vol_spike)
             if qualifies_score(score):
                 checks = f"✅ Sweep | {'✅' if bull_fvg else '❌'} Disp+FVG | ✅ BOS | {'✅' if vol_spike else '❌'} Vol | ✅ Discount"
                 zones.append(_build_zone(
@@ -503,11 +513,13 @@ def check_mitigations(state: dict, market_data: dict) -> tuple[int, int]:
 
         if mitigated and not zone.get("mitigated_alerted"):
             zone_label = format_zone_type(zone)
+            touch_price = cur_high if zone["direction"] == "SHORT" else cur_low
             msg = (
                 f"🔴 MITIGATED ({score}/10)\n"
                 f"{sym} {tf} — {zone['direction']}\n"
                 f"Mitigated the {tf} {zone_label} "
-                f"({fmt_price(sym, z_low)} – {fmt_price(sym, z_high)}) at {fmt_price(sym, cur_close)}."
+                f"({fmt_price(sym, z_low)} – {fmt_price(sym, z_high)}) "
+                f"at {fmt_price(sym, touch_price)} (close {fmt_price(sym, cur_close)})."
             )
             if send_telegram(msg):
                 zone["created_alerted"] = True
